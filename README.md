@@ -1,16 +1,39 @@
-# Obsidian Sample Plugin
+# Obsidian Spot Check Plugin
 
-This is a sample plugin for Obsidian (https://obsidian.md).
+A plugin for Obsidian that automatically looks up location details and enriches your spot notes with coordinates, addresses, and tags.
 
-This project uses TypeScript to provide type checking and documentation.
-The repo depends on the latest plugin API (obsidian.d.ts) in TypeScript Definition format, which contains TSDoc comments describing what it does.
+## Features
 
-This sample plugin demonstrates some of the basic functionality the plugin API can do.
-- Adds a ribbon icon, which shows a Notice when clicked.
-- Adds a command "Open modal (simple)" which opens a Modal.
-- Adds a plugin setting tab to the settings page.
-- Registers a global click event and output 'click' to the console.
-- Registers a global interval which logs 'setInterval' to the console.
+- **Location Lookup**: Automatically geocodes locations from your note's frontmatter using Nominatim (OpenStreetMap) or a custom geocoding service
+- **Smart Tagging**: Suggests tags based on your Spot Template and location
+- **LLM Summaries**: Optionally generates summaries from backlinks using OpenAI (requires API key)
+- **Non-destructive**: Only adds missing information - won't overwrite existing coordinates, addresses, or tags
+
+## How to Use
+
+1. Create a note with a `location` field in the frontmatter:
+   ```yaml
+   ---
+   location: Greenpoint, Brooklyn, New York
+   tags: []
+   ---
+   ```
+
+2. Run the command **"Spot check: Look up location details"** from the command palette (Cmd/Ctrl+P)
+
+3. The plugin will:
+   - Look up coordinates and address for the location
+   - Suggest appropriate tags based on your Spot Template
+   - Optionally generate a summary from backlinks (if LLM is enabled)
+
+## Configuration
+
+Go to **Settings → Spot Check** to configure:
+
+- **OpenAI API Key**: Optional. Required for LLM summary generation
+- **Enable LLM Summary**: Toggle to enable/disable summary generation
+- **Spot Template Path**: Path to your Spot Template note (default: "Spot Template")
+- **Geocoding Service**: Choose between Nominatim (free) or a custom service URL
 
 ## First time developing plugins?
 
