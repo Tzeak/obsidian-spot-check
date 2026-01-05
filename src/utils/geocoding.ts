@@ -10,18 +10,20 @@ export interface GeocodingResult {
 
 /**
  * Geocode a location using Nominatim (OpenStreetMap)
+ * Returns multiple results for user selection
  * Uses Obsidian's request API to avoid CORS issues
  */
 export async function geocodeLocation(
-	location: string
-): Promise<GeocodingResult | null> {
+	location: string,
+	limit: number = 10
+): Promise<GeocodingResult[]> {
 	if (!location || location.trim().length === 0) {
-		return null;
+		return [];
 	}
 
 	try {
 		const encodedLocation = encodeURIComponent(location.trim());
-		const url = `https://nominatim.openstreetmap.org/search?q=${encodedLocation}&format=json&limit=1`;
+		const url = `https://nominatim.openstreetmap.org/search?q=${encodedLocation}&format=json&limit=${limit}`;
 		
 		const requestParams: RequestUrlParam = {
 			url: url,
@@ -35,26 +37,26 @@ export async function geocodeLocation(
 		const data = JSON.parse(response);
 		
 		if (!Array.isArray(data) || data.length === 0) {
-			return null;
+			return [];
 		}
 
-		const result = data[0];
-		return {
+		return data.map((result: any) => ({
 			latitude: result.lat,
 			longitude: result.lon,
 			address: result.display_name || location,
 			displayName: result.display_name,
 			rawResult: result, // Store raw result for extracting website/social links
-		};
+		}));
 	} catch (error) {
 		console.error("Geocoding error:", error);
-		return null;
+		return [];
 	}
 }
 
 /**
  * Geocode using a custom service
  * Uses Obsidian's request API to avoid CORS issues
+ * Returns single result (custom services may not support multiple results)
  */
 export async function geocodeLocationCustom(
 	location: string,
@@ -77,7 +79,18 @@ export async function geocodeLocationCustom(
 		const data = JSON.parse(response);
 		
 		// Expect format: { latitude, longitude, address, displayName? }
-		if (data.latitude && data.longitude) {
+		// Or array of results
+		if (Array.isArray(data) && data.length > 0) {
+			const result = data[0];
+			if (result.latitude && result.longitude) {
+				return {
+					latitude: String(result.latitude),
+					longitude: String(result.longitude),
+					address: result.address || location,
+					displayName: result.displayName,
+				};
+			}
+		} else if (data.latitude && data.longitude) {
 			return {
 				latitude: String(data.latitude),
 				longitude: String(data.longitude),

@@ -6,6 +6,10 @@ import {
 	GeocodingResult,
 } from "../utils/geocoding";
 import {
+	GeocodingSelectionModal,
+	GeocodingOption,
+} from "../ui/geocoding-modal";
+import {
 	parseFrontmatter,
 	updateFrontmatter,
 	hasCoordinates,
@@ -13,7 +17,6 @@ import {
 	FrontmatterData,
 } from "../utils/frontmatter";
 import { generateSummaryFromBacklinks } from "../utils/llm";
-import { getTagsFromTemplate, suggestTags } from "../utils/tags";
 import {
 	findSocialLinks,
 	extractLinksFromNominatim,
@@ -68,39 +71,82 @@ export async function performSpotCheck(
 
 	new Notice(`Looking up location: ${combinedQuery}...`);
 
-	// Geocode location - try combined query first, fallback to location only
-	let geocodingResult: GeocodingResult | null = null;
+	// Geocode location - get multiple results for user selection
+	let geocodingResults: GeocodingResult[] = [];
+	let searchQuery = combinedQuery;
 
 	if (settings.geocodingService === "nominatim") {
 		// Try combined query first (more specific)
-		geocodingResult = await geocodeLocation(combinedQuery);
+		geocodingResults = await geocodeLocation(combinedQuery, 10);
 		// If that fails, try location only as fallback
-		if (!geocodingResult) {
+		if (geocodingResults.length === 0) {
 			new Notice(`Trying fallback search for: ${location}...`);
-			geocodingResult = await geocodeLocation(location);
+			geocodingResults = await geocodeLocation(location, 10);
+			searchQuery = location;
 		}
 	} else if (
 		settings.geocodingService === "custom" &&
 		settings.customGeocodingUrl
 	) {
-		// Try combined query first
-		geocodingResult = await geocodeLocationCustom(
+		// Custom service - for now, just use first result (can be enhanced later)
+		const result = await geocodeLocationCustom(
 			combinedQuery,
 			settings.customGeocodingUrl
 		);
-		// If that fails, try location only as fallback
-		if (!geocodingResult) {
-			geocodingResult = await geocodeLocationCustom(
+		if (result) {
+			geocodingResults = [result];
+		} else {
+			const fallbackResult = await geocodeLocationCustom(
 				location,
 				settings.customGeocodingUrl
 			);
+			if (fallbackResult) {
+				geocodingResults = [fallbackResult];
+				searchQuery = location;
+			}
 		}
 	}
 
-	if (!geocodingResult) {
+	if (geocodingResults.length === 0) {
 		new Notice(
 			`Could not find coordinates for: ${combinedQuery} or ${location}`
 		);
+		return;
+	}
+
+	// Show selection modal - always show for Nominatim, allow editing search query
+	let geocodingResult: GeocodingResult | null = null;
+
+	if (settings.geocodingService === "nominatim") {
+		// Create search function for the modal
+		const performSearch = async (
+			query: string
+		): Promise<GeocodingOption[]> => {
+			const results = await geocodeLocation(query, 10);
+			return results.map((result) => ({
+				...result,
+				displayText: result.displayName || result.address,
+			}));
+		};
+
+		const options: GeocodingOption[] = geocodingResults.map((result) => ({
+			...result,
+			displayText: result.displayName || result.address,
+		}));
+
+		geocodingResult = await GeocodingSelectionModal.show(
+			app,
+			searchQuery,
+			options,
+			performSearch
+		);
+	} else if (geocodingResults.length === 1) {
+		// Custom service with single result - use it directly
+		geocodingResult = geocodingResults[0] || null;
+	}
+
+	if (!geocodingResult) {
+		new Notice("Location selection cancelled");
 		return;
 	}
 
@@ -182,30 +228,19 @@ export async function performSpotCheck(
 		}
 		// Remove empty strings and invalid entries from socials
 		const filteredSocials = otherSocials.filter(
-			(s) => s && 
-			       typeof s === "string" && 
-			       s.trim().length > 0 && 
-			       s.trim() !== "[" && 
-			       s.trim() !== "\"" && 
-			       s.trim() !== "]" &&
-			       s.trim() !== "\\\"" &&
-			       (s.startsWith("http://") || s.startsWith("https://"))
+			(s) =>
+				s &&
+				typeof s === "string" &&
+				s.trim().length > 0 &&
+				s.trim() !== "[" &&
+				s.trim() !== '"' &&
+				s.trim() !== "]" &&
+				s.trim() !== '\\"' &&
+				(s.startsWith("http://") || s.startsWith("https://"))
 		);
 		if (filteredSocials.length > 0) {
 			updates.socials = filteredSocials;
 		}
-	}
-
-	// Get tags from template and suggest new ones
-	const templateTags = await getTagsFromTemplate(
-		app,
-		settings.spotTemplatePath
-	);
-	const existingTags = (frontmatter?.tags as string[]) || [];
-	const suggestedTags = suggestTags(location, existingTags, templateTags);
-
-	if (suggestedTags.length > 0) {
-		updates.tags = suggestedTags;
 	}
 
 	// Generate LLM summary if enabled
@@ -228,16 +263,27 @@ export async function performSpotCheck(
 		if (llmResult.summary && !llmResult.error) {
 			summaryUpdate = llmResult.summary;
 		} else if (llmResult.error) {
+			// Only show "no linked mentions" if we also don't have venue descriptions
+			const hasVenueDescriptions = linkDescriptions.length > 0;
+
 			if (
-				llmResult.error === "No backlinks found" ||
-				llmResult.error === "No context found in backlinks"
+				(llmResult.error === "No backlinks found" ||
+					llmResult.error === "No context found in backlinks") &&
+				!hasVenueDescriptions
 			) {
 				new Notice(
 					"No linked mentions found. Skipping LLM summary generation."
 				);
-			} else {
+			} else if (llmResult.error && !hasVenueDescriptions) {
+				// Only show error if we don't have venue descriptions to fall back on
 				new Notice(`LLM summary generation failed: ${llmResult.error}`);
 				console.warn("LLM summary generation failed:", llmResult.error);
+			} else {
+				// If we have venue descriptions, the error might be minor - log but don't show notice
+				console.warn(
+					"LLM summary generation issue (but venue descriptions available):",
+					llmResult.error
+				);
 			}
 		}
 	}
@@ -291,7 +337,6 @@ export async function performSpotCheck(
 	if (updates.yelp) updatesList.push("Yelp");
 	if (updates.website) updatesList.push("website");
 	if (updates.socials) updatesList.push("social links");
-	if (updates.tags) updatesList.push("tags");
 	if (summaryUpdate) updatesList.push("summary");
 
 	new Notice(`Spot check complete! Added: ${updatesList.join(", ")}`);
